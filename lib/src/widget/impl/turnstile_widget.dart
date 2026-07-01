@@ -625,8 +625,28 @@ class _CloudflareTurnstileState extends State<CloudflareTurnstile> {
       });
     },
     onConsoleMessage: (controller, consoleMessage) {},
-    onReceivedError: (controller, __, error) {
+    onReceivedError: (controller, request, error) {
       if (error.type == WebResourceErrorType.CANNOT_CONNECT_TO_HOST) {
+        return;
+      }
+      // Cloudflare の Private Access Token(PAT) チャレンジは IPv6-only ホスト
+      // (brunhild.challenges.cloudflare.com) へ best-effort でアクセスする。端末に
+      // IPv6 実経路が無いと HOST_LOOKUP(ERR_NAME_NOT_RESOLVED) になるが、これは
+      // サブリソースの失敗であり Turnstile 本体は標準チャレンジにフォールバックする
+      // (Cloudflare 公式: expected)。メインフレーム以外のネットワーク/DNS 失敗のみ
+      // 致命扱いしない。上流 issue #52 参照。
+      final isSubresource = request.isForMainFrame == false; // bool?
+      final isNetworkError =
+          error.type == WebResourceErrorType.HOST_LOOKUP ||
+          error.type == WebResourceErrorType.TIMEOUT ||
+          error.type == WebResourceErrorType.IO;
+      if (isSubresource && isNetworkError) {
+        dev.log(
+          'Ignored non-fatal subresource network error: '
+          '${error.type} ${error.description} url=${request.url}',
+          name: 'cloudflare_turnstile',
+          level: 900,
+        );
         return;
       }
       _ready(false);
@@ -750,8 +770,24 @@ class _TurnstileInvisible extends CloudflareTurnstile {
         controller?.isWidgetReady = true;
       },
       onConsoleMessage: (_, __) {},
-      onReceivedError: (_, __, error) {
+      onReceivedError: (_, request, error) {
         if (error.type == WebResourceErrorType.CANNOT_CONNECT_TO_HOST) {
+          return;
+        }
+        // visible 側と同じ理由: IPv6-only な PAT ホストへのサブリソース DNS 失敗は
+        // Turnstile が標準チャレンジにフォールバックするため致命扱いしない。上流 #52。
+        final isSubresource = request.isForMainFrame == false; // bool?
+        final isNetworkError =
+            error.type == WebResourceErrorType.HOST_LOOKUP ||
+            error.type == WebResourceErrorType.TIMEOUT ||
+            error.type == WebResourceErrorType.IO;
+        if (isSubresource && isNetworkError) {
+          dev.log(
+            'Ignored non-fatal subresource network error: '
+            '${error.type} ${error.description} url=${request.url}',
+            name: 'cloudflare_turnstile',
+            level: 900,
+          );
           return;
         }
         controller?.error = TurnstileException(error.description);
